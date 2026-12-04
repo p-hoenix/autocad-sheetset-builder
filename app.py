@@ -6,9 +6,12 @@ DWG-листов с рамками/штампами (A4/A3/A2 В/Г) и подш
 
 from __future__ import annotations
 
+import json
+import os
 import queue
 import threading
 import tkinter as tk
+from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import Dict, List, Optional, Tuple
 
@@ -518,6 +521,16 @@ class SheetSetBuilderApp(tk.Tk):
         self.tree.bind("<Double-1>", lambda _e: self._on_edit_selected())
 
     def _build_tab_run(self):
+        # Выбор папки сохранения прямо на вкладке запуска (синхронизирован с вкладкой 1)
+        path_box = ttk.LabelFrame(self.tab_run, text="Папка збереження проєкту", padding=10)
+        path_box.pack(fill="x", pady=(0, 8))
+
+        ttk.Entry(path_box, textvariable=self.v_base_dir).pack(side="left", fill="x", expand=True)
+        ttk.Button(path_box, text="Вибрати папку...", command=self._browse_base_dir).pack(side="left", padx=(6, 0))
+        ttk.Button(path_box, text="Відкрити в провіднику", command=self._open_project_folder).pack(side="left", padx=(6, 0))
+
+        self.v_base_dir.trace_add("write", lambda *_: self._update_summary())
+
         self.summary_var = tk.StringVar(value="")
         sum_box = ttk.LabelFrame(self.tab_run, text="Зведення перед запуском", padding=10)
         sum_box.pack(fill="x", pady=(0, 8))
@@ -556,6 +569,45 @@ class SheetSetBuilderApp(tk.Tk):
         ysb.pack(side="right", fill="y")
 
     # ------------------------------------------------------------------
+    # Сохранение/загрузка последней выбранной папки (settings.json)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _settings_path() -> Path:
+        return Path(__file__).resolve().parent / "settings.json"
+
+    def _load_last_base_dir(self) -> str:
+        try:
+            p = self._settings_path()
+            if p.is_file():
+                data = json.loads(p.read_text(encoding="utf-8"))
+                return str(data.get("last_base_dir") or "").strip()
+        except Exception:
+            pass
+        return ""
+
+    def _save_last_base_dir(self, folder: str) -> None:
+        try:
+            self._settings_path().write_text(
+                json.dumps({"last_base_dir": folder}, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+    def _open_project_folder(self):
+        cfg = self._collect_config_from_ui()
+        target = cfg.resolve_project_root()
+        if not target.exists():
+            target = Path(cfg.base_dir or ".")
+        if not target.exists():
+            messagebox.showinfo("Папка не існує", f"Папка ще не створена:\n{target}")
+            return
+        try:
+            os.startfile(str(target))  # Windows Explorer
+        except Exception as exc:
+            messagebox.showinfo("Шлях до папки", f"{target}\n({exc})")
+
+    # ------------------------------------------------------------------
     # Синхронизация UI <-> ProjectConfig
     # ------------------------------------------------------------------
     def _load_config_into_ui(self, cfg: ProjectConfig):
@@ -578,7 +630,8 @@ class SheetSetBuilderApp(tk.Tk):
         self.v_date.set(cfg.signatories.date_str)
         self.v_stage.set(cfg.signatories.stage)
 
-        self.v_base_dir.set(cfg.base_dir)
+        saved_dir = self._load_last_base_dir()
+        self.v_base_dir.set(saved_dir or cfg.base_dir)
         self.v_def_fmt.set(cfg.default_paper_format if cfg.default_paper_format in PAPER_FORMATS else DEFAULT_PAPER_FORMAT)
         self.v_template.set(cfg.template_dwt)
         self.v_tpl_layout.set(cfg.template_layout_name)
@@ -666,9 +719,14 @@ class SheetSetBuilderApp(tk.Tk):
         self._update_summary()
 
     def _browse_base_dir(self):
-        path = filedialog.askdirectory(title="Виберіть базову папку для проєкту")
+        cur = self.v_base_dir.get().strip()
+        initial = cur if cur and os.path.isdir(cur) else None
+        path = filedialog.askdirectory(title="Виберіть базову папку для проєкту", initialdir=initial)
         if path:
-            self.v_base_dir.set(path)
+            norm = os.path.normpath(path)
+            self.v_base_dir.set(norm)
+            self._save_last_base_dir(norm)
+            self._update_summary()
 
     def _browse_template(self):
         path = filedialog.askopenfilename(
