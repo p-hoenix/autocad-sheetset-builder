@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Callable, Optional
 
 from models import PAPER_FORMATS, ProjectConfig, SheetConfig, SubsetConfig
@@ -19,6 +20,27 @@ try:
 except ImportError:  # Позволяет импортировать модуль для тестов без Windows/pywin32
     pythoncom = None
     win32com = None
+
+
+def _com_retry(fn, retries: int = 12, delay: float = 0.25):
+    """Повторяет COM-вызов при временной занятости AutoCAD (MDI переключение / синхронизация)."""
+    last_exc = None
+    for _ in range(retries):
+        try:
+            return fn()
+        except Exception as exc:
+            hresult = getattr(exc, "hresult", None)
+            msg = str(exc)
+            if (
+                hresult in (-2147418111, -2147417846)
+                or "Call was rejected by callee" in msg
+                or isinstance(exc, AttributeError)
+            ):
+                last_exc = exc
+                time.sleep(delay)
+                continue
+            raise
+    raise last_exc
 
 
 # Константы AutoCAD COM
@@ -59,10 +81,11 @@ def _pt2d(x: float, y: float):
 
 
 def _ensure_layer(doc, name: str, lineweight: int, color: int = 7) -> None:
+    layers = _com_retry(lambda: doc.Layers)
     try:
-        layer = doc.Layers.Item(name)
+        layer = layers.Item(name)
     except Exception:
-        layer = doc.Layers.Add(name)
+        layer = _com_retry(lambda: layers.Add(name))
     try:
         layer.Lineweight = lineweight
         layer.color = color
@@ -72,10 +95,11 @@ def _ensure_layer(doc, name: str, lineweight: int, color: int = 7) -> None:
 
 def _ensure_text_style(doc) -> str:
     """Создаёт/настраивает стиль текста ISOCPEUR (с поддержкой української кирилиці)."""
+    styles = _com_retry(lambda: doc.TextStyles)
     try:
-        style = doc.TextStyles.Item(TEXT_STYLE_NAME)
+        style = styles.Item(TEXT_STYLE_NAME)
     except Exception:
-        style = doc.TextStyles.Add(TEXT_STYLE_NAME)
+        style = _com_retry(lambda: styles.Add(TEXT_STYLE_NAME))
     try:
         style.SetFont("ISOCPEUR", False, False, 204, 0)
     except Exception:
@@ -87,7 +111,7 @@ def _ensure_text_style(doc) -> str:
 
 
 def _add_line(pspace, x1: float, y1: float, x2: float, y2: float, layer: str):
-    line = pspace.AddLine(_pt(x1, y1), _pt(x2, y2))
+    line = _com_retry(lambda: pspace.AddLine(_pt(x1, y1), _pt(x2, y2)))
     line.Layer = layer
     return line
 
@@ -114,7 +138,7 @@ def _add_mtext(
     """Создаёт MText с корректной привязкой (AttachmentPoint + повторная установка InsertionPoint)."""
     if not text:
         return None
-    mt = pspace.AddMText(_pt(x, y), float(width), str(text))
+    mt = _com_retry(lambda: pspace.AddMText(_pt(x, y), float(width), str(text)))
     mt.Layer = layer
     mt.StyleName = style_name
     mt.Height = float(height)
@@ -186,8 +210,8 @@ def configure_layout_page_setup(
         pass
 
     try:
-        layout.ConfigName = "DWG To PDF.pc3"
-        layout.RefreshPlotDeviceInfo()
+        _com_retry(lambda: setattr(layout, "ConfigName", "DWG To PDF.pc3"))
+        _com_retry(lambda: layout.RefreshPlotDeviceInfo())
     except Exception as exc:
         if log:
             log(f"  [!] Не вдалося встановити плотер 'DWG To PDF.pc3': {exc}")
@@ -195,13 +219,13 @@ def configure_layout_page_setup(
     media, rot = _find_canonical_media(layout, width_mm, height_mm, size_code)
     if media:
         try:
-            layout.CanonicalMediaName = media
-            layout.PaperUnits = AC_MILLIMETERS
-            layout.PlotRotation = rot
-            layout.PlotType = AC_PLOT_LAYOUT
-            layout.UseStandardScale = False
-            layout.SetCustomScale(1.0, 1.0)  # Строго 1 мм паперу = 1 одиниця креслення
-            layout.PlotOrigin = _pt2d(0.0, 0.0)
+            _com_retry(lambda: setattr(layout, "CanonicalMediaName", media))
+            _com_retry(lambda: setattr(layout, "PaperUnits", AC_MILLIMETERS))
+            _com_retry(lambda: setattr(layout, "PlotRotation", rot))
+            _com_retry(lambda: setattr(layout, "PlotType", AC_PLOT_LAYOUT))
+            _com_retry(lambda: setattr(layout, "UseStandardScale", False))
+            _com_retry(lambda: layout.SetCustomScale(1.0, 1.0))  # Строго 1 мм паперу = 1 одиниця креслення
+            _com_retry(lambda: setattr(layout, "PlotOrigin", _pt2d(0.0, 0.0)))
         except Exception as exc:
             if log:
                 log(f"  [!] Попередження налаштування паперу ({media}): {exc}")

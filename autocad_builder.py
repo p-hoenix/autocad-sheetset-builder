@@ -374,6 +374,8 @@ def _create_subset_dwg(
     finally:
         try:
             _com_retry(lambda: doc.Close(False))
+            time.sleep(0.5)
+            _wait_acad_quiescent(acad, log, timeout=6.0)
         except Exception:
             pass
 
