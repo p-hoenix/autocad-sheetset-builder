@@ -1,29 +1,30 @@
 @echo off
-chcp 65001 >nul
 cd /d "%~dp0"
 
 where python >nul 2>&1
 if errorlevel 1 (
-    echo [ПОМИЛКА] Python не знайдено в системі.
-    echo Завантажте Python 3.10+ з https://www.python.org/downloads/
-    echo При встановленні обов'язково поставте галочку "Add Python to PATH".
+    echo [ERROR] Python is not found in PATH.
+    echo Please install Python 3.10+ from https://www.python.org/downloads/
+    echo Make sure to check "Add Python to PATH".
     pause
     exit /b 1
 )
 
-python -c "import win32com.client" >nul 2>&1
+python -c "import win32com.client, openpyxl" >nul 2>&1
 if errorlevel 1 (
-    echo Встановлення залежностей (pywin32, openpyxl)...
+    echo Installing dependencies (pywin32, openpyxl)...
     python -m pip install -r requirements.txt
     if errorlevel 1 (
-        echo [ПОМИЛКА] Не вдалося встановити залежності.
+        echo [ERROR] Failed to install dependencies.
         pause
         exit /b 1
     )
 )
 
-start "" pythonw app.py
+echo Starting AutoCAD Sheet Set Builder...
+python app.py
 if errorlevel 1 (
-    python app.py
+    echo.
+    echo [ERROR] Application exited with an error.
     pause
 )
