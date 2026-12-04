@@ -354,7 +354,7 @@ def draw_frame_and_stamp(
         (58.5, 12.5, "Дата"),
     ]
     for cx, cw, label in headers:
-        _add_mtext(pspace, sx + cx, sy + 32.5, cw, 2.3, label, AC_ATTACH_MIDDLE_CENTER, LAYER_TEXT, style)
+        _add_mtext(pspace, sx + cx, sy + 32.5, cw, 2.0, label, AC_ATTACH_MIDDLE_CENTER, LAYER_TEXT, style)
 
     # Подписи (4 нижние строки: y=15..20 ГІП, y=10..15 Перевірив, y=5..10 Розробив, y=0..5 Н.контроль)
     sig = project.signatories
@@ -365,11 +365,11 @@ def draw_frame_and_stamp(
         (2.5, "Н.контроль", sig.norm_control),
     ]
     for cy, role_lbl, person in sig_rows:
-        _add_mtext(pspace, sx + 1.0, sy + cy, 15.5, 2.5, role_lbl, AC_ATTACH_MIDDLE_LEFT, LAYER_TEXT, style)
+        _add_mtext(pspace, sx + 0.8, sy + cy, 15.8, 2.1, role_lbl, AC_ATTACH_MIDDLE_LEFT, LAYER_TEXT, style)
         if person.strip():
-            _add_mtext(pspace, sx + 18.0, sy + cy, 18.5, 2.5, person.strip(), AC_ATTACH_MIDDLE_LEFT, LAYER_TEXT, style)
+            _add_mtext(pspace, sx + 18.0, sy + cy, 18.5, 2.2, person.strip(), AC_ATTACH_MIDDLE_LEFT, LAYER_TEXT, style)
         if sig.date_str.strip():
-            _add_mtext(pspace, sx + 58.5, sy + cy, 12.0, 2.5, sig.date_str.strip(), AC_ATTACH_MIDDLE_CENTER, LAYER_TEXT, style)
+            _add_mtext(pspace, sx + 58.5, sy + cy, 12.0, 2.2, sig.date_str.strip(), AC_ATTACH_MIDDLE_CENTER, LAYER_TEXT, style)
 
     # --- Правая часть штампа (x=65..185, ширина 120 мм) ---
     # Горизонтальные линии: y=15, y=30, y=45
@@ -386,9 +386,9 @@ def draw_frame_and_stamp(
     _add_line(pspace, sx + 165.0, sy + 15.0, sx + 165.0, sy + 30.0, LAYER_THICK)
 
     # Заголовки граф Стадія / Аркуш / Аркушів
-    _add_mtext(pspace, sx + 142.5, sy + 27.5, 14.0, 2.3, "Стадія", AC_ATTACH_MIDDLE_CENTER, LAYER_TEXT, style)
-    _add_mtext(pspace, sx + 157.5, sy + 27.5, 14.0, 2.3, "Аркуш", AC_ATTACH_MIDDLE_CENTER, LAYER_TEXT, style)
-    _add_mtext(pspace, sx + 175.0, sy + 27.5, 19.0, 2.3, "Аркушів", AC_ATTACH_MIDDLE_CENTER, LAYER_TEXT, style)
+    _add_mtext(pspace, sx + 142.5, sy + 27.5, 14.0, 2.1, "Стадія", AC_ATTACH_MIDDLE_CENTER, LAYER_TEXT, style)
+    _add_mtext(pspace, sx + 157.5, sy + 27.5, 14.0, 2.1, "Аркуш", AC_ATTACH_MIDDLE_CENTER, LAYER_TEXT, style)
+    _add_mtext(pspace, sx + 175.0, sy + 27.5, 19.0, 2.1, "Аркушів", AC_ATTACH_MIDDLE_CENTER, LAYER_TEXT, style)
 
     # Значения граф Стадія / Аркуш / Аркушів
     if sig.stage.strip():
@@ -423,29 +423,55 @@ def draw_frame_and_stamp(
     # 1) Верхняя графа (y=45..55): Шифр проекта + код раздела (поле ProjectNumber + '-ГП')
     code_suffix = f"-{subset.code.strip()}" if subset.code.strip() else ""
     cipher_field = f"%<\\AcSm SheetSet.ProjectNumber>%{code_suffix}"
-    _add_mtext(pspace, sx + 125.0, sy + 50.0, 116.0, 5.0, cipher_field, AC_ATTACH_MIDDLE_CENTER, LAYER_TEXT, style)
+    cipher_len = len(project.project_number.strip()) + len(code_suffix)
+    cipher_h = 4.8 if cipher_len <= 26 else (4.0 if cipher_len <= 34 else 3.2)
+    _add_mtext(pspace, sx + 125.0, sy + 50.0, 116.0, cipher_h, cipher_field, AC_ATTACH_MIDDLE_CENTER, LAYER_TEXT, style)
 
-    # 2) Вторая графа (y=30..45): Наименование объекта (поле ProjectName в ВЕРХНЕМ РЕГИСТРЕ)
+    # 2) Вторая графа (y=30..45, 120x15 мм): Наименование объекта (автоподбор высоты под длину текста)
+    proj_len = len(project.project_name.strip())
+    if proj_len <= 85:
+        proj_h, proj_ls = 2.4, 0.90
+    elif proj_len <= 135:
+        proj_h, proj_ls = 2.1, 0.86
+    elif proj_len <= 200:
+        proj_h, proj_ls = 1.85, 0.84
+    else:
+        proj_h, proj_ls = 1.6, 0.82
     proj_name_field = '%<\\AcSm SheetSet.ProjectName \\f "%tc1">%'
-    _add_mtext(pspace, sx + 125.0, sy + 37.5, 116.0, 2.5, proj_name_field, AC_ATTACH_MIDDLE_CENTER, LAYER_TEXT, style)
+    mt_proj = _add_mtext(pspace, sx + 125.0, sy + 37.5, 116.0, proj_h, proj_name_field, AC_ATTACH_MIDDLE_CENTER, LAYER_TEXT, style)
+    if mt_proj is not None:
+        try:
+            mt_proj.LineSpacingFactor = proj_ls
+        except Exception:
+            pass
 
-    # 3) Третья графа слева (y=15..30, x=65..135): Название раздела (напр. ГЕНЕРАЛЬНИЙ ПЛАН)
+    # 3) Третья графа слева (y=15..30, x=65..135, 70x15 мм): Название раздела
+    sub_name = subset.name.strip().upper()
+    sub_h = 3.0 if len(sub_name) <= 28 else (2.4 if len(sub_name) <= 55 else 2.0)
     _add_mtext(
         pspace,
         sx + 100.0,
         sy + 22.5,
         66.0,
-        3.2,
-        subset.name.strip().upper(),
+        sub_h,
+        sub_name,
         AC_ATTACH_MIDDLE_CENTER,
         LAYER_TEXT,
         style,
     )
 
-    # 4) Нижняя графа слева (y=0..15, x=65..135): Описание листа (поле Sheet.Description в ВЕРХНЕМ РЕГИСТРЕ)
+    # 4) Нижняя графа слева (y=0..15, x=65..135, 70x15 мм): Описание листа (автоподбор высоты)
+    desc_len = len(sheet.description.strip())
+    desc_h = 2.6 if desc_len <= 45 else (2.15 if desc_len <= 85 else 1.8)
     sheet_desc_field = '%<\\AcSm Sheet.Description \\f "%tc1">%'
-    _add_mtext(pspace, sx + 100.0, sy + 7.5, 66.0, 2.8, sheet_desc_field, AC_ATTACH_MIDDLE_CENTER, LAYER_TEXT, style)
+    mt_desc = _add_mtext(pspace, sx + 100.0, sy + 7.5, 66.0, desc_h, sheet_desc_field, AC_ATTACH_MIDDLE_CENTER, LAYER_TEXT, style)
+    if mt_desc is not None:
+        try:
+            mt_desc.LineSpacingFactor = 0.88
+        except Exception:
+            pass
 
     # 5) Нижняя графа справа (y=0..15, x=135..185): Организация (поле Виконано, напр. ТОВ "КБМ")
     org_field = "%<\\AcSm SheetSet.Виконано>%"
-    _add_mtext(pspace, sx + 160.0, sy + 7.5, 48.0, 3.5, org_field, AC_ATTACH_MIDDLE_CENTER, LAYER_TEXT, style)
+    org_h = 3.5 if len(project.executor.strip()) <= 16 else 2.6
+    _add_mtext(pspace, sx + 160.0, sy + 7.5, 48.0, org_h, org_field, AC_ATTACH_MIDDLE_CENTER, LAYER_TEXT, style)
