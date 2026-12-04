@@ -552,6 +552,15 @@ def build_project(
     pythoncom.CoInitialize()
     try:
         acad = _connect_autocad(_log)
+        # Отключаем всплывающее окно "Диспетчер параметров листов" при создании каждого нового листа
+        try:
+            disp_prefs = acad.Preferences.Display
+            if getattr(disp_prefs, "LayoutShowPlotSetup", False):
+                disp_prefs.LayoutShowPlotSetup = False
+                _log("Вимкнено спливаюче вікно 'Диспетчер параметрів листів' при створенні нових листів.")
+        except Exception:
+            pass
+
         created_sheets: Dict[Tuple[int, int], Tuple[Path, str]] = {}
 
         for s_idx, subset in enumerate(project.subsets):
