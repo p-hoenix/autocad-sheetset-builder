@@ -24,7 +24,7 @@ except ImportError:  # Позволяет импортировать модул�
 # Константы AutoCAD COM
 AC_MILLIMETERS = 1
 AC_PLOT_LAYOUT = 5
-AC_SCALE_1_1 = 1
+AC_SCALE_1_1 = 16  # В AutoCAD AcPlotScale: ac1_1 = 16 (а 1 — это 1/128"=1'!)
 AC_ROT_0 = 0
 AC_ROT_90 = 1
 
@@ -47,6 +47,14 @@ def _pt(x: float, y: float, z: float = 0.0):
     return win32com.client.VARIANT(
         pythoncom.VT_ARRAY | pythoncom.VT_R8,
         (float(x), float(y), float(z)),
+    )
+
+
+def _pt2d(x: float, y: float):
+    """Возвращает 2D-точку в формате COM VARIANT array of double."""
+    return win32com.client.VARIANT(
+        pythoncom.VT_ARRAY | pythoncom.VT_R8,
+        (float(x), float(y)),
     )
 
 
@@ -158,17 +166,24 @@ def _find_canonical_media(layout, width_mm: float, height_mm: float, size_code: 
 
 
 def configure_layout_page_setup(
+    doc,
     layout,
     paper_format: str,
     log: Optional[Callable[[str], None]] = None,
 ) -> tuple[float, float]:
     """
-    Настраивает параметры листа (DWG To PDF.pc3, миллиметры, 1:1, нужный формат A4/A3/A2).
+    Настраивает параметры листа (DWG To PDF.pc3, миллиметры, строго 1:1, нужный формат A4/A3/A2).
     Возвращает (width_mm, height_mm).
     """
     width_mm, height_mm, size_code = PAPER_FORMATS.get(
         paper_format, (420.0, 297.0, "A3")
     )
+
+    try:
+        doc.SetVariable("MEASUREMENT", 1)  # Метрическая система
+        doc.SetVariable("INSUNITS", 4)     # Миллиметры
+    except Exception:
+        pass
 
     try:
         layout.ConfigName = "DWG To PDF.pc3"
@@ -184,7 +199,9 @@ def configure_layout_page_setup(
             layout.PaperUnits = AC_MILLIMETERS
             layout.PlotRotation = rot
             layout.PlotType = AC_PLOT_LAYOUT
-            layout.StandardScale = AC_SCALE_1_1
+            layout.UseStandardScale = False
+            layout.SetCustomScale(1.0, 1.0)  # Строго 1 мм паперу = 1 одиниця креслення
+            layout.PlotOrigin = _pt2d(0.0, 0.0)
         except Exception as exc:
             if log:
                 log(f"  [!] Попередження налаштування паперу ({media}): {exc}")
@@ -230,7 +247,7 @@ def draw_frame_and_stamp(
       4. Верхний правый блок сквозной нумерации страниц (%<\\AcSm Sheet.RevisionNumber>%).
       5. Основной напис (штамп 185x55 мм, Форма 3 ДСТУ Б А.2.4-4:2009) с полями подшивки.
     """
-    width_mm, height_mm = configure_layout_page_setup(layout, sheet.paper_format, log=log)
+    width_mm, height_mm = configure_layout_page_setup(doc, layout, sheet.paper_format, log=log)
 
     _ensure_layer(doc, LAYER_THICK, LNWT_THICK, color=7)
     _ensure_layer(doc, LAYER_THIN, LNWT_THIN, color=7)
@@ -255,9 +272,9 @@ def draw_frame_and_stamp(
         for by in (30.0, 65.0, 90.0):
             _add_line(pspace, bx1, by, bx2, by, LAYER_THIN)
         half_pi = 1.57079632679
-        _add_mtext(pspace, 10.5, 17.5, 24.0, 2.2, "Інв. № оригін.", AC_ATTACH_MIDDLE_CENTER, LAYER_TEXT, style, half_pi)
-        _add_mtext(pspace, 10.5, 47.5, 34.0, 2.2, "Підпис і дата", AC_ATTACH_MIDDLE_CENTER, LAYER_TEXT, style, half_pi)
-        _add_mtext(pspace, 10.5, 77.5, 24.0, 2.2, "Взам. інв. №", AC_ATTACH_MIDDLE_CENTER, LAYER_TEXT, style, half_pi)
+        _add_mtext(pspace, 10.5, 17.5, 24.0, 1.9, "Інв. № оригін.", AC_ATTACH_MIDDLE_CENTER, LAYER_TEXT, style, half_pi)
+        _add_mtext(pspace, 10.5, 47.5, 34.0, 1.9, "Підпис і дата", AC_ATTACH_MIDDLE_CENTER, LAYER_TEXT, style, half_pi)
+        _add_mtext(pspace, 10.5, 77.5, 24.0, 1.9, "Взам. інв. №", AC_ATTACH_MIDDLE_CENTER, LAYER_TEXT, style, half_pi)
 
     # 3. Верхний правый блок сквозной нумерации страниц (как [75] на 6-м скриншоте)
     if sheet.revision_number.strip():

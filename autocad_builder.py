@@ -196,6 +196,7 @@ def _create_sheet_dwg(
             draw_frame_and_stamp(doc, layout, project, subset, sheet, log=log)
 
         try:
+            _com_retry(lambda: doc.Regen(1))
             _com_retry(lambda: acad.ZoomExtents())
         except Exception:
             pass
@@ -406,8 +407,12 @@ def build_project(
                 _log("Відкриваємо створену підшивку в Диспетчері підшивок AutoCAD...")
                 if acad.Documents.Count == 0:
                     acad.Documents.Add()
+                active_doc = acad.ActiveDocument
                 dst_cmd_path = str(dst_path).replace("\\", "/")
-                acad.ActiveDocument.SendCommand(f'_.OPENSHEETSET "{dst_cmd_path}"\n')
+                active_doc.SendCommand(
+                    f'(setvar "FILEDIA" 0) _.OPENSHEETSET "{dst_cmd_path}" (setvar "FILEDIA" 1) \n'
+                )
+                _log("Підказка: відкривайте аркуші через Диспетчер підшивок — поля #### автоматично заповняться.")
             except Exception as exc:
                 _log(f"  [!] Відкрийте підшивку вручну в AutoCAD ({dst_path}): {exc}")
 
