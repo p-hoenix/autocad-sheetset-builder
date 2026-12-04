@@ -37,21 +37,60 @@ ACAD_PROGIDS = ("AutoCAD.Application.25", "AutoCAD.Application", "AutoCAD.Applic
 CUSTOM_SHEETSET_PROP = 1
 
 
-def _com_retry(fn, retries: int = 12, delay: float = 0.35):
-    """Повторяет COM-вызов при временной занятости AutoCAD (RPC_E_CALL_REJECTED)."""
+def _com_retry(fn, retries: int = 15, delay: float = 0.35):
+    """Повторяет COM-вызов при временной занятости AutoCAD (RPC_E_CALL_REJECTED / инициализация)."""
     last_exc = None
-    for attempt in range(retries):
+    for _ in range(retries):
         try:
             return fn()
         except Exception as exc:
             hresult = getattr(exc, "hresult", None)
-            # -2147418111 (RPC_E_CALL_REJECTED) или -2147417846 (RPC_E_SERVERCALL_RETRYLATER)
-            if hresult in (-2147418111, -2147417846) or "Call was rejected by callee" in str(exc):
+            msg = str(exc)
+            if (
+                hresult in (-2147418111, -2147417846)
+                or "Call was rejected by callee" in msg
+                or isinstance(exc, AttributeError)
+            ):
                 last_exc = exc
                 time.sleep(delay)
                 continue
             raise
     raise last_exc
+
+
+def _wait_acad_quiescent(acad, log: LogFn, timeout: float = 10.0) -> None:
+    """Ждёт, пока AutoCAD выйдет из занятого состояния (например, закрытие диалога или команды)."""
+    deadline = time.time() + timeout
+    warned = False
+    while time.time() < deadline:
+        try:
+            if acad.GetAcadState().IsQuiescent:
+                return
+        except Exception:
+            pass
+        if not warned:
+            log("  AutoCAD зайнятий (можливо, відкрите діалогове вікно або активна команда) — чекаємо...")
+            warned = True
+        time.sleep(0.4)
+
+
+def _wait_doc_ready(acad, doc, retries: int = 20, delay: float = 0.3):
+    """Дожидается полной готовности нового документа AutoCAD и возвращает рабочий COM-объект."""
+    last_exc = None
+    for _ in range(retries):
+        for candidate in (doc, None):
+            try:
+                d = candidate if candidate is not None else acad.ActiveDocument
+                if d is not None and d.Layouts.Count > 0:
+                    return d
+            except Exception as exc:
+                last_exc = exc
+        time.sleep(delay)
+    raise RuntimeError(
+        "AutoCAD не встиг ініціалізувати новий кресленик (Add.Layouts). "
+        "Переконайтеся, що в AutoCAD закриті всі діалогові вікна і натисніть Esc у командному рядку. "
+        f"Деталі: {last_exc}"
+    )
 
 
 def _create_sm_object(base_name: str, detected_suffix: Optional[str] = None):
@@ -153,6 +192,8 @@ def _create_sheet_dwg(
     is_dwg_template = bool(template_path and template_path.lower().endswith(".dwg") and Path(template_path).is_file())
     is_dwt_template = bool(template_path and template_path.lower().endswith(".dwt") and Path(template_path).is_file())
 
+    _wait_acad_quiescent(acad, log, timeout=6.0)
+
     if is_dwg_template:
         # Копируем шаблонный DWG и открываем его
         shutil.copy2(template_path, dwg_path)
@@ -165,6 +206,9 @@ def _create_sheet_dwg(
             doc = _com_retry(lambda: acad.Documents.Add("acadiso.dwt"))
         except Exception:
             doc = _com_retry(lambda: acad.Documents.Add())
+
+    time.sleep(0.2)
+    doc = _wait_doc_ready(acad, doc)
 
     try:
         # Выбираем Paper Space Layout
