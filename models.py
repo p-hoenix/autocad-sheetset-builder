@@ -137,6 +137,7 @@ class ProjectConfig:
     create_project_subfolder: bool = True
     create_res_folder: bool = True
     full_subset_folder_names: bool = True  # True: "ГП - Генеральний план", False: "ГП"
+    one_dwg_per_subset: bool = True        # True: 1 DWG = 1 розділ (аркуші як вкладки Layout)
     template_dwt: str = ""              # Опциональный .dwt/.dwg шаблон
     template_layout_name: str = ""      # Имя листа в шаблоне (если пусто — первый Paper Space)
     generate_stamp: bool = True         # Рисовать рамку и штамп скриптом

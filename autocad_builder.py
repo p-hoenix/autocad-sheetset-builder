@@ -258,6 +258,128 @@ def _create_sheet_dwg(
     return target_layout_name
 
 
+def _unique_layout_name(base_name: str, used_lower: set[str]) -> str:
+    """Гарантирует уникальное имя вкладки Layout внутри одного DWG."""
+    cand = base_name
+    suffix = 2
+    while cand.lower() in used_lower or cand.lower() == "model":
+        cand = f"{base_name}_{suffix}"
+        suffix += 1
+    used_lower.add(cand.lower())
+    return cand
+
+
+def _create_subset_dwg(
+    acad,
+    project: ProjectConfig,
+    subset: SubsetConfig,
+    dwg_path: Path,
+    log: LogFn,
+    on_sheet_step: Optional[Callable[[SheetConfig], None]] = None,
+) -> List[str]:
+    """
+    Создаёт ОДИН DWG-файл на весь раздел (Subset), где каждая страница —
+    отдельная вкладка листа (Paper Space Layout) со своим форматом (A4/A3/A2) и штампом.
+    Возвращает список фактических имён Layout в порядке subset.sheets.
+    """
+    if not subset.sheets:
+        return []
+
+    template_path = project.template_dwt.strip()
+    is_dwg_template = bool(template_path and template_path.lower().endswith(".dwg") and Path(template_path).is_file())
+    is_dwt_template = bool(template_path and template_path.lower().endswith(".dwt") and Path(template_path).is_file())
+
+    _wait_acad_quiescent(acad, log, timeout=6.0)
+
+    if is_dwg_template:
+        shutil.copy2(template_path, dwg_path)
+        doc = _com_retry(lambda: acad.Documents.Open(str(dwg_path)))
+    elif is_dwt_template:
+        doc = _com_retry(lambda: acad.Documents.Add(template_path))
+    else:
+        try:
+            doc = _com_retry(lambda: acad.Documents.Add("acadiso.dwt"))
+        except Exception:
+            doc = _com_retry(lambda: acad.Documents.Add())
+
+    time.sleep(0.2)
+    doc = _wait_doc_ready(acad, doc)
+
+    layout_names: List[str] = []
+    used_lower: set[str] = set()
+
+    try:
+        first_layout = _com_retry(lambda: _pick_paper_layout(doc, project.template_layout_name))
+
+        # Удаляем лишние пустые листы (например, Layout2), если создавали с нуля
+        if not is_dwg_template and not is_dwt_template:
+            to_remove = []
+            for i in range(doc.Layouts.Count):
+                lyt = doc.Layouts.Item(i)
+                if lyt.Name.lower() != "model" and lyt.Name != first_layout.Name:
+                    to_remove.append(lyt)
+            for lyt in to_remove:
+                try:
+                    lyt.Delete()
+                except Exception:
+                    pass
+
+        for sh_idx, sheet in enumerate(subset.sheets):
+            if on_sheet_step:
+                on_sheet_step(sheet)
+
+            raw_name = sheet.get_layout_name(subset.code)
+            target_name = _unique_layout_name(raw_name, used_lower)
+
+            if sh_idx == 0:
+                layout = first_layout
+                if layout.Name != target_name:
+                    try:
+                        _com_retry(lambda: setattr(layout, "Name", target_name))
+                    except Exception:
+                        target_name = layout.Name
+            else:
+                layout = _com_retry(lambda: doc.Layouts.Add(target_name))
+                if not project.generate_stamp:
+                    try:
+                        layout.CopyFrom(first_layout)
+                    except Exception:
+                        pass
+
+            _com_retry(lambda: setattr(doc, "ActiveLayout", layout))
+            log(f"    + Лист '{target_name}' [{sheet.paper_format}]: {sheet.number} — {sheet.description}")
+
+            if project.generate_stamp:
+                draw_frame_and_stamp(doc, layout, project, subset, sheet, log=log)
+
+            try:
+                _com_retry(lambda: doc.Regen(1))
+                _com_retry(lambda: acad.ZoomExtents())
+            except Exception:
+                pass
+
+            layout_names.append(target_name)
+
+        # Возвращаемся на первый лист раздела перед сохранением
+        try:
+            _com_retry(lambda: setattr(doc, "ActiveLayout", first_layout))
+            _com_retry(lambda: acad.ZoomExtents())
+        except Exception:
+            pass
+
+        if is_dwg_template:
+            _com_retry(lambda: doc.Save())
+        else:
+            _com_retry(lambda: doc.SaveAs(str(dwg_path)))
+    finally:
+        try:
+            _com_retry(lambda: doc.Close(False))
+        except Exception:
+            pass
+
+    return layout_names
+
+
 def _set_custom_property(bag, prop_name: str, prop_value: str, sm_suffix: str) -> None:
     """Добавляет или обновляет дополнительное свойство подшивки."""
     val_obj, _ = _create_sm_object("AcSmCustomPropertyValue", sm_suffix)
@@ -432,15 +554,34 @@ def build_project(
 
         for s_idx, subset in enumerate(project.subsets):
             sub_dir = subset_dirs[s_idx]
-            for sh_idx, sheet in enumerate(subset.sheets):
-                dwg_name = sheet.get_dwg_filename(subset.code)
-                dwg_path = sub_dir / dwg_name
-                _prog(step, total_steps, f"Створення DWG: {subset.code} — арк. {sheet.number}")
-                _log(f"Створення DWG [{sheet.paper_format}]: {dwg_path.name}")
+            if not subset.sheets:
+                continue
 
-                layout_name = _create_sheet_dwg(acad, project, subset, sheet, dwg_path, _log)
-                created_sheets[(s_idx, sh_idx)] = (dwg_path, layout_name)
-                step += 1
+            if project.one_dwg_per_subset:
+                dwg_name = f"{subset.folder_name(project.full_subset_folder_names)}.dwg"
+                dwg_path = sub_dir / dwg_name
+                _log(f"Створення креслення розділу: {dwg_path.name} (аркушів: {len(subset.sheets)})")
+
+                def _on_step(sh: SheetConfig, _code=subset.code):
+                    nonlocal step
+                    _prog(step, total_steps, f"Розділ {_code} — лист {sh.number}")
+                    step += 1
+
+                layout_names = _create_subset_dwg(
+                    acad, project, subset, dwg_path, _log, on_sheet_step=_on_step
+                )
+                for sh_idx, layout_name in enumerate(layout_names):
+                    created_sheets[(s_idx, sh_idx)] = (dwg_path, layout_name)
+            else:
+                for sh_idx, sheet in enumerate(subset.sheets):
+                    dwg_name = sheet.get_dwg_filename(subset.code)
+                    dwg_path = sub_dir / dwg_name
+                    _prog(step, total_steps, f"Створення DWG: {subset.code} — арк. {sheet.number}")
+                    _log(f"Створення DWG [{sheet.paper_format}]: {dwg_path.name}")
+
+                    layout_name = _create_sheet_dwg(acad, project, subset, sheet, dwg_path, _log)
+                    created_sheets[(s_idx, sh_idx)] = (dwg_path, layout_name)
+                    step += 1
 
         _prog(step, total_steps, "Створення та заповнення підшивки (.dst)...")
         dst_path = _create_sheet_set_dst(project, root_dir, subset_dirs, created_sheets, _log)
