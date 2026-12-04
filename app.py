@@ -452,6 +452,7 @@ class SheetSetBuilderApp(tk.Tk):
         self.v_create_res = tk.BooleanVar(value=True)
         self.v_full_sub_names = tk.BooleanVar(value=True)
         self.v_one_dwg_per_subset = tk.BooleanVar(value=True)
+        self.v_close_dwg = tk.BooleanVar(value=False)
         self.v_gen_stamp = tk.BooleanVar(value=True)
         self.v_show_total = tk.BooleanVar(value=False)
         self.v_open_dst = tk.BooleanVar(value=True)
@@ -461,6 +462,7 @@ class SheetSetBuilderApp(tk.Tk):
             ("Створити папку 'res' у корені проєкту", self.v_create_res),
             ("Повні назви папок розділів ('ГП - Генеральний план')", self.v_full_sub_names),
             ("Один DWG на розділ (сторінки як вкладки Layout)", self.v_one_dwg_per_subset),
+            ("Закривати DWG після збереження (якщо зняти — залишаться відкритими)", self.v_close_dwg),
             ("Генерувати рамку та штамп (185x55 мм) скриптом", self.v_gen_stamp),
             ("Заповнювати графу 'Аркушів' у штампі", self.v_show_total),
             ("Відкрити підшивку (.dst) в AutoCAD після створення", self.v_open_dst),
@@ -641,6 +643,7 @@ class SheetSetBuilderApp(tk.Tk):
         self.v_create_res.set(cfg.create_res_folder)
         self.v_full_sub_names.set(cfg.full_subset_folder_names)
         self.v_one_dwg_per_subset.set(cfg.one_dwg_per_subset)
+        self.v_close_dwg.set(cfg.close_dwg_after_save)
         self.v_gen_stamp.set(cfg.generate_stamp)
         self.v_show_total.set(cfg.show_total_sheets_in_stamp)
         self.v_open_dst.set(cfg.open_dst_in_autocad)
@@ -665,6 +668,7 @@ class SheetSetBuilderApp(tk.Tk):
             create_res_folder=self.v_create_res.get(),
             full_subset_folder_names=self.v_full_sub_names.get(),
             one_dwg_per_subset=self.v_one_dwg_per_subset.get(),
+            close_dwg_after_save=self.v_close_dwg.get(),
             template_dwt=self.v_template.get().strip(),
             template_layout_name=self.v_tpl_layout.get().strip(),
             generate_stamp=self.v_gen_stamp.get(),

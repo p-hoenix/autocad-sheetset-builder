@@ -372,12 +372,13 @@ def _create_subset_dwg(
         else:
             _com_retry(lambda: doc.SaveAs(str(dwg_path)))
     finally:
-        try:
-            _com_retry(lambda: doc.Close(False))
-            time.sleep(0.5)
-            _wait_acad_quiescent(acad, log, timeout=6.0)
-        except Exception:
-            pass
+        if project.close_dwg_after_save:
+            try:
+                _com_retry(lambda: doc.Close(False))
+            except Exception:
+                pass
+        time.sleep(0.35)
+        _wait_acad_quiescent(acad, log, timeout=6.0)
 
     return layout_names
 
