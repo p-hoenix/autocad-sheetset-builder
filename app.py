@@ -217,10 +217,102 @@ class SheetSetBuilderApp(tk.Tk):
         self._msg_queue: queue.Queue = queue.Queue()
         self._is_running = False
 
+        self._install_clipboard_support()
         self._build_toolbar()
         self._build_notebook()
         self._load_config_into_ui(build_sample_project())
         self.after(100, self._poll_queue)
+
+    # ------------------------------------------------------------------
+    # Поддержка Ctrl+C / Ctrl+V / Ctrl+X / Ctrl+A на RU/UA/EN раскладках
+    # и контекстное меню по правой кнопке мыши во всех полях ввода
+    # ------------------------------------------------------------------
+    def _install_clipboard_support(self):
+        self._ctx_menu = tk.Menu(self, tearoff=0)
+        self._ctx_menu.add_command(label="Вирізати (Ctrl+X)", command=lambda: self._clip_action("cut"))
+        self._ctx_menu.add_command(label="Копіювати (Ctrl+C)", command=lambda: self._clip_action("copy"))
+        self._ctx_menu.add_command(label="Вставити (Ctrl+V)", command=lambda: self._clip_action("paste"))
+        self._ctx_menu.add_separator()
+        self._ctx_menu.add_command(label="Виділити все (Ctrl+A)", command=lambda: self._clip_action("select_all"))
+        self._ctx_widget = None
+
+        self.bind_all("<Control-KeyPress>", self._on_ctrl_keypress, add="+")
+        self.bind_all("<Button-3>", self._on_right_click, add="+")
+
+    @staticmethod
+    def _is_editable_widget(w) -> bool:
+        return isinstance(w, (tk.Entry, ttk.Entry, tk.Text))
+
+    def _clip_action(self, action: str, widget=None):
+        w = widget or self._ctx_widget or self.focus_get()
+        if not self._is_editable_widget(w):
+            return
+        if action == "paste":
+            try:
+                clip = self.clipboard_get()
+            except Exception:
+                return
+            if isinstance(w, tk.Text):
+                if str(w.cget("state")) == "disabled":
+                    return
+                try:
+                    w.delete("sel.first", "sel.last")
+                except tk.TclError:
+                    pass
+                w.insert("insert", clip)
+            else:
+                if str(w.cget("state")) in ("disabled", "readonly"):
+                    return
+                try:
+                    w.delete("sel.first", "sel.last")
+                except tk.TclError:
+                    pass
+                # В однострочном Entry убираем переносы строк
+                w.insert("insert", " ".join(clip.splitlines()))
+        elif action == "copy":
+            w.event_generate("<<Copy>>")
+        elif action == "cut":
+            w.event_generate("<<Cut>>")
+        elif action == "select_all":
+            if isinstance(w, tk.Text):
+                w.tag_add("sel", "1.0", "end-1c")
+                w.mark_set("insert", "end-1c")
+            else:
+                w.select_range(0, "end")
+                w.icursor("end")
+
+    def _on_ctrl_keypress(self, event):
+        w = event.widget
+        if not self._is_editable_widget(w):
+            return None
+        # Аппаратные keycode в Windows не зависят от раскладки (EN/RU/UA):
+        # 65 = A, 67 = C, 86 = V, 88 = X
+        kc = event.keycode
+        ks = (event.keysym or "").lower()
+        if kc == 86 or ks in ("v", "cyrillic_em"):
+            self._clip_action("paste", w)
+            return "break"
+        if kc == 67 or ks in ("c", "cyrillic_es"):
+            self._clip_action("copy", w)
+            return "break"
+        if kc == 88 or ks in ("x", "cyrillic_che"):
+            self._clip_action("cut", w)
+            return "break"
+        if kc == 65 or ks in ("a", "cyrillic_ef"):
+            self._clip_action("select_all", w)
+            return "break"
+        return None
+
+    def _on_right_click(self, event):
+        w = event.widget
+        if not self._is_editable_widget(w):
+            return
+        self._ctx_widget = w
+        w.focus_set()
+        try:
+            self._ctx_menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            self._ctx_menu.grab_release()
 
     # ------------------------------------------------------------------
     # Построение интерфейса
