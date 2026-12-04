@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
+from dst_writer import write_dst_file
 from models import ProjectConfig, SheetConfig, SubsetConfig
 from stamp_drawer import draw_frame_and_stamp
 
@@ -245,17 +246,26 @@ def _create_sheet_dwg(
         except Exception:
             pass
 
+        layout_handle = ""
+        try:
+            layout_handle = str(layout.Handle)
+        except Exception:
+            pass
+
         if is_dwg_template:
             _com_retry(lambda: doc.Save())
         else:
             _com_retry(lambda: doc.SaveAs(str(dwg_path)))
     finally:
-        try:
-            _com_retry(lambda: doc.Close(False))
-        except Exception:
-            pass
+        if project.close_dwg_after_save:
+            try:
+                _com_retry(lambda: doc.Close(False))
+            except Exception:
+                pass
+        time.sleep(0.35)
+        _wait_acad_quiescent(acad, log, timeout=6.0)
 
-    return target_layout_name
+    return target_layout_name, layout_handle
 
 
 def _unique_layout_name(base_name: str, used_lower: set[str]) -> str:
@@ -276,11 +286,11 @@ def _create_subset_dwg(
     dwg_path: Path,
     log: LogFn,
     on_sheet_step: Optional[Callable[[SheetConfig], None]] = None,
-) -> List[str]:
+) -> List[Tuple[str, str]]:
     """
     Создаёт ОДИН DWG-файл на весь раздел (Subset), где каждая страница —
     отдельная вкладка листа (Paper Space Layout) со своим форматом (A4/A3/A2) и штампом.
-    Возвращает список фактических имён Layout в порядке subset.sheets.
+    Возвращает список (layout_name, layout_handle) в порядке subset.sheets.
     """
     if not subset.sheets:
         return []
@@ -305,7 +315,7 @@ def _create_subset_dwg(
     time.sleep(0.2)
     doc = _wait_doc_ready(acad, doc)
 
-    layout_names: List[str] = []
+    layout_infos: List[Tuple[str, str]] = []
     used_lower: set[str] = set()
 
     try:
@@ -358,7 +368,13 @@ def _create_subset_dwg(
             except Exception:
                 pass
 
-            layout_names.append(target_name)
+            lyt_handle = ""
+            try:
+                lyt_handle = str(layout.Handle)
+            except Exception:
+                pass
+
+            layout_infos.append((target_name, lyt_handle))
 
         # Возвращаемся на первый лист раздела перед сохранением
         try:
@@ -380,136 +396,29 @@ def _create_subset_dwg(
         time.sleep(0.35)
         _wait_acad_quiescent(acad, log, timeout=6.0)
 
-    return layout_names
-
-
-def _set_custom_property(bag, prop_name: str, prop_value: str, sm_suffix: str) -> None:
-    """Добавляет или обновляет дополнительное свойство подшивки."""
-    val_obj, _ = _create_sm_object("AcSmCustomPropertyValue", sm_suffix)
-    val_obj.InitNew(bag)
-    val_obj.SetFlags(CUSTOM_SHEETSET_PROP)
-    val_obj.SetValue(str(prop_value))
-    bag.SetProperty(prop_name, val_obj)
+    return layout_infos
 
 
 def _create_sheet_set_dst(
     project: ProjectConfig,
     root_dir: Path,
     subset_dirs: Dict[int, Path],
-    created_sheets: Dict[Tuple[int, int], Tuple[Path, str]],
+    created_sheets: Dict[Tuple[int, int], Tuple[Path, str, str]],
     log: LogFn,
 ) -> Path:
     """
-    Создаёт файл подшивки (.dst), заполняет все стандартные и дополнительные свойства,
-    создаёт группы листов и импортирует созданные DWG-листы с их свойствами.
+    Создаёт нативный файл подшивки AutoCAD (.dst) напрямую через dst_writer
+    (без зависимости от COM-регистрации AcSmComponents.dll).
     """
     dst_path = root_dir / project.dst_filename
-    log(f"Створення підшивки: {dst_path}")
+    log(f"Створення підшивки (.dst): {dst_path}")
+    write_dst_file(dst_path, project, root_dir, subset_dirs, created_sheets)
 
-    mgr, sm_suffix = _create_sm_object("AcSmSheetSetMgr")
-    log(f"  AcSmSheetSetMgr ініціалізовано (суфікс версії: '{sm_suffix or 'default'}').")
+    for subset in project.subsets:
+        if subset.sheets:
+            log(f"  + Група '{subset.display_name}': аркушів — {len(subset.sheets)}")
 
-    db = mgr.CreateDatabase(str(dst_path), "", True)
-    locked = False
-    try:
-        db.LockDb(db)
-        locked = True
-
-        ss = db.GetSheetSet()
-        ss.SetName(project.sheetset_name)
-        ss.SetDesc(project.project_number.strip())
-        ss.SetProjectNumber(project.project_number.strip())
-        ss.SetProjectName(project.project_name.strip())
-        if project.phase.strip():
-            ss.SetProjectPhase(project.phase.strip())
-        if project.milestone.strip():
-            ss.SetProjectMilestone(project.milestone.strip())
-
-        # Место хранения листов (корень проекта)
-        root_ref, _ = _create_sm_object("AcSmFileReference", sm_suffix)
-        root_ref.InitNew(ss)
-        root_ref.SetFileName(str(root_dir))
-        ss.SetNewSheetLocation(root_ref)
-
-        # Шаблон для создания новых листов (если задан .dwt)
-        if project.template_dwt.strip() and Path(project.template_dwt.strip()).is_file():
-            try:
-                dwt_ref, _ = _create_sm_object("AcSmAcDbLayoutReference", sm_suffix)
-                dwt_ref.InitNew(ss)
-                dwt_ref.SetFileName(project.template_dwt.strip())
-                if project.template_layout_name.strip():
-                    dwt_ref.SetName(project.template_layout_name.strip())
-                ss.SetDefDwtLayout(dwt_ref)
-            except Exception as exc:
-                log(f"  [!] Попередження при заданні шаблону DWT у підшивці: {exc}")
-
-        try:
-            ss.SetPromptForDwt(False)
-        except Exception:
-            pass
-
-        # Дополнительные свойства подшивки (Дополнительные свойства подшивки)
-        bag = ss.GetCustomPropertyBag()
-        for prop_key, prop_val in project.custom_properties().items():
-            _set_custom_property(bag, prop_key, prop_val, sm_suffix)
-        log("  Властивості підшивки (стандартні та додаткові) заповнено.")
-
-        # Создание групп листов (Subsets) и импорт листов
-        for s_idx, subset in enumerate(project.subsets):
-            sub_display = subset.display_name
-            sub_dir = subset_dirs[s_idx]
-            sm_subset = ss.CreateSubset(sub_display, subset.name)
-
-            sub_ref, _ = _create_sm_object("AcSmFileReference", sm_suffix)
-            sub_ref.InitNew(sm_subset)
-            sub_ref.SetFileName(str(sub_dir))
-            sm_subset.SetNewSheetLocation(sub_ref)
-
-            try:
-                sm_subset.SetPromptForDwt(False)
-            except Exception:
-                pass
-
-            prev_sheet = None
-            for sh_idx, sheet in enumerate(subset.sheets):
-                dwg_path, layout_name = created_sheets[(s_idx, sh_idx)]
-                layout_ref, _ = _create_sm_object("AcSmAcDbLayoutReference", sm_suffix)
-                layout_ref.InitNew(sm_subset)
-                layout_ref.SetFileName(str(dwg_path))
-                layout_ref.SetName(layout_name)
-
-                sm_sheet = sm_subset.ImportSheet(layout_ref)
-                if prev_sheet is None:
-                    sm_subset.InsertComponent(sm_sheet, None)
-                else:
-                    sm_subset.InsertComponentAfter(sm_sheet, prev_sheet)
-                prev_sheet = sm_sheet
-
-                sm_sheet.SetNumber(sheet.number.strip())
-                sm_sheet.SetTitle(sheet.get_title(subset.code))
-                sm_sheet.SetDesc(sheet.description.strip())
-                if sheet.revision_number.strip():
-                    try:
-                        sm_sheet.SetRevisionNumber(sheet.revision_number.strip())
-                    except Exception as exc:
-                        log(f"  [!] Не вдалося задати номер редакції для {sheet.number}: {exc}")
-
-            log(f"  + Група '{sub_display}': додано аркушів — {len(subset.sheets)}")
-
-        db.UnlockDb(db, True)
-        locked = False
-        log(f"Підшивку успішно збережено: {dst_path}")
-    finally:
-        if locked:
-            try:
-                db.UnlockDb(db, False)
-            except Exception:
-                pass
-        try:
-            mgr.Close(db)
-        except Exception:
-            pass
-
+    log(f"Підшивку успішно збережено ({dst_path.stat().st_size} байт): {dst_path}")
     return dst_path
 
 
@@ -562,7 +471,7 @@ def build_project(
         except Exception:
             pass
 
-        created_sheets: Dict[Tuple[int, int], Tuple[Path, str]] = {}
+        created_sheets: Dict[Tuple[int, int], Tuple[Path, str, str]] = {}
 
         for s_idx, subset in enumerate(project.subsets):
             sub_dir = subset_dirs[s_idx]
@@ -579,11 +488,11 @@ def build_project(
                     _prog(step, total_steps, f"Розділ {_code} — лист {sh.number}")
                     step += 1
 
-                layout_names = _create_subset_dwg(
+                layout_infos = _create_subset_dwg(
                     acad, project, subset, dwg_path, _log, on_sheet_step=_on_step
                 )
-                for sh_idx, layout_name in enumerate(layout_names):
-                    created_sheets[(s_idx, sh_idx)] = (dwg_path, layout_name)
+                for sh_idx, (layout_name, layout_handle) in enumerate(layout_infos):
+                    created_sheets[(s_idx, sh_idx)] = (dwg_path, layout_name, layout_handle)
             else:
                 for sh_idx, sheet in enumerate(subset.sheets):
                     dwg_name = sheet.get_dwg_filename(subset.code)
@@ -591,8 +500,10 @@ def build_project(
                     _prog(step, total_steps, f"Створення DWG: {subset.code} — арк. {sheet.number}")
                     _log(f"Створення DWG [{sheet.paper_format}]: {dwg_path.name}")
 
-                    layout_name = _create_sheet_dwg(acad, project, subset, sheet, dwg_path, _log)
-                    created_sheets[(s_idx, sh_idx)] = (dwg_path, layout_name)
+                    layout_name, layout_handle = _create_sheet_dwg(
+                        acad, project, subset, sheet, dwg_path, _log
+                    )
+                    created_sheets[(s_idx, sh_idx)] = (dwg_path, layout_name, layout_handle)
                     step += 1
 
         _prog(step, total_steps, "Створення та заповнення підшивки (.dst)...")
@@ -602,14 +513,8 @@ def build_project(
         if project.open_dst_in_autocad:
             try:
                 _log("Відкриваємо створену підшивку в Диспетчері підшивок AutoCAD...")
-                if acad.Documents.Count == 0:
-                    acad.Documents.Add()
-                active_doc = acad.ActiveDocument
-                dst_cmd_path = str(dst_path).replace("\\", "/")
-                active_doc.SendCommand(
-                    f'(setvar "FILEDIA" 0) _.OPENSHEETSET "{dst_cmd_path}" (setvar "FILEDIA" 1) \n'
-                )
-                _log("Підказка: відкривайте аркуші через Диспетчер підшивок — поля #### автоматично заповняться.")
+                os.startfile(str(dst_path))
+                _log("Підказка: після відкриття підшивки виконайте РЕГЕН (REGEN) — усі поля #### автоматично заповняться.")
             except Exception as exc:
                 _log(f"  [!] Відкрийте підшивку вручну в AutoCAD ({dst_path}): {exc}")
 
